@@ -8,6 +8,8 @@ server that used it has the addon turned on, once.
 import io
 import json
 import re
+import shutil
+import subprocess
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -508,6 +510,80 @@ def test_fastpanel_accounts_are_read_and_the_pack_script_quotes_nothing_raw():
     # Only checked names reach mysqldump and tar.
     assert "grep -Eq '^[A-Za-z0-9_]{1,64}$'" in script and "--transform=s#^var/www/$U/data/www/" in script
     assert "--single-transaction" in script and 'echo "fastpanel-$U.tar.gz"' in script
+
+
+# What the first real FastPanel import (into BPanel, 36.50.27.11, 2026-11-25)
+# ran into; OPanel shares the code.
+
+def _bash(script: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", "-c", script, "bash", *args], capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("tar_exit, packed", [(0, True), (1, True), (2, False)])
+def test_a_live_fastpanel_site_still_packs(tar_exit, packed):
+    """A site in use changes under tar ("file changed as we read it", exit 1);
+    the archive is whole. Exit 2 and up are real failures."""
+    end = migrate_ssh._FASTPANEL_PACK.split("\nrc=0\n", 1)[1]
+    script = ("set -eu\nU=bob W=/w P=/p\ntransforms=(--x); paths=(var/www/bob/data/www/bob.test)\n"
+              f"tar() {{ return {tar_exit}; }}\nrc=0\n" + end)
+    run = _bash(script)
+    assert (run.returncode == 0) is packed
+    assert (run.stdout.strip() == "fastpanel-bob.tar.gz") is packed
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_fastpanel_pack_reads_the_quoted_certificate_paths(tmp_path):
+    """FastPanel quotes them: ssl_certificate "/var/www/httpd-cert/<site>.crt";"""
+    conf = tmp_path / "bob.test.conf"
+    conf.write_bytes(b'server {\n    ssl_certificate "/var/www/httpd-cert/bob.test_1.crt";\n'
+                     b"    ssl_certificate_key '/var/www/httpd-cert/bob.test_1.key';\n}\n")
+    lines = [line for line in migrate_ssh._FASTPANEL_PACK.splitlines() if line.strip().startswith(("crt=", "key="))]
+    assert len(lines) == 2
+    run = _bash('conf="$1"\n' + "\n".join(lines) + '\nprintf "%s|%s" "$crt" "$key"', conf.as_posix())
+    assert run.stdout == "/var/www/httpd-cert/bob.test_1.crt|/var/www/httpd-cert/bob.test_1.key", run.stderr
+
+
+def test_only_an_invalid_database_name_is_changed():
+    """FastPanel's 'pet_velroxa_' was trimmed, so the site's credentials changed."""
+    assert da_import._normalize_db_identifier("pet_velroxa_", "x", set()) == "pet_velroxa_"
+    assert da_import._normalize_db_identifier("Shop-DB", "x", set()) == "shop_db"
+    assert da_import._normalize_db_identifier("pet_velroxa_", "x", {"pet_velroxa_"}) != "pet_velroxa_"
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_a_dump_reaches_mariadb_byte_for_byte(tmp_path, compressed):
+    """Wordfence keeps IPs in BINARY(16). Read as UTF-8 "with replace",
+    distinct IPs became one key and MariaDB stopped at COMMIT (ERROR 1180).
+    Latin1 text is not UTF-8 either."""
+    import gzip
+
+    row = b"('\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\xff\xff\xb4\x9a4F','VN',1,20772,'manual'),\n"
+    body = (b"USE DATABASE `other`;\n"
+            b"CREATE DEFINER=`root`@`localhost` TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET @a=1;\n"
+            b"INSERT INTO `wp_wfblockediplog` VALUES\n" + row + b"('caf\xe9',1);\n")
+    dump = tmp_path / ("bob_wp.sql.gz" if compressed else "bob_wp.sql")
+    dump.write_bytes(gzip.compress(body) if compressed else body)
+    out = da_import._temporary_sql_file(dump)
+    data = out.read_bytes()
+    out.unlink()
+    assert b"USE DATABASE" not in data and b"DEFINER" not in data
+    assert row in data and b"('caf\xe9',1);" in data
+
+
+def test_a_wp_config_value_is_read_and_written_as_php_reads_it(tmp_path):
+    """A backslash in the password: taken as written, the database user got
+    another password than the one PHP hands MariaDB ("Access denied")."""
+    config = tmp_path / "wp-config.php"
+    config.write_bytes(b"<?php\ndefine( 'DB_NAME', 'life_velroxa' );\n"
+                       b"define( 'DB_PASSWORD', 'ab\\\\cd\\'e' );\n"
+                       b'define( "DB_USER", "u\\$er" );\n')
+    found = da_import._parse_wp_config(tmp_path)
+    assert (found["DB_NAME"], found["DB_USER"], found["DB_PASSWORD"]) == ("life_velroxa", "u$er", "ab\\cd'e")
+    text = da_import._replace_define(config.read_bytes().decode(), "DB_PASSWORD", "x\\y'z")
+    assert text.count("DB_PASSWORD") == 1
+    config.write_bytes(text.encode())
+    assert da_import._parse_wp_config(tmp_path)["DB_PASSWORD"] == "x\\y'z"
 
 
 def test_a_packed_fastpanel_account_comes_over_with_its_aliases(tmp_path, monkeypatch):
