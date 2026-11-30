@@ -6119,7 +6119,11 @@ function App() {
           <div className="actions restore-local-actions">
             <label className="upload-button secondary">
               <Upload size={14}/> {tr("Upload backups")}
-              <input type="file" multiple accept=".tar.gz,.tgz,.tar.zst,.tar.bz2,.tbz2,.tar.xz,.txz,.tar" onChange={e => { uploadRestoreArchives(e.target.files); e.target.value = ''; }} />
+              {/* No accept= filter: browsers read a two-part extension in it by
+                  its last part, and one that does not know .zst greyed out every
+                  DirectAdmin .tar.zst backup (36.50.27.63, 2026-11-30). The API
+                  checks the name and says which formats it takes. */}
+              <input type="file" multiple onChange={e => { uploadRestoreArchives(e.target.files); e.target.value = ''; }} />
             </label>
             <button className="secondary" disabled={restoreListing} onClick={() => loadRestoreList('local')}><RefreshCw size={14}/> {tr("Refresh")}</button>
           </div>
