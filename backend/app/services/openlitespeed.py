@@ -636,8 +636,14 @@ def _chained_certificate(cert_path: str | None, ca_path: str | None) -> str | No
     and a CA bundle sent its leaf certificate alone after the 1.9.4 upgrade:
     browsers that do not fetch the intermediate themselves refused the site
     (found on a production box, 2026-11-20).
+
+    The CA path is not needed to decide: the helper writes fullchain.crt with
+    every cert.crt (certificate + CA, or the certificate alone when there is no
+    CA), so it always pairs with the key. Callers that did not pass the CA --
+    the DirectAdmin import's own HTTPS rewrite -- served the leaf alone
+    (36.50.27.63, 2026-11-30).
     """
-    if not cert_path or not ca_path:
+    if not cert_path:
         return cert_path
     cert = PurePosixPath(cert_path)
     if cert.name != "cert.crt":
