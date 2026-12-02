@@ -521,7 +521,7 @@ function App() {
       <span className="lang-code">{current.short}</span>
     </button>;
   }
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   // Demo mode: the public demo accounts the login page offers, and the admin's
   // settings form on the Addons page.
